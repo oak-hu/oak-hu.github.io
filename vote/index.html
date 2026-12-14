@@ -61,7 +61,7 @@ async function sync(action) {
   try {
     const options = {headers:{Authorization:'Bearer ' + token},cache:'no-store'};
     if (action) Object.assign(options,{method:'POST',body:JSON.stringify(action),headers:{...options.headers,'Content-Type':'application/json'}});
-    const res = await fetch('/vote/api',options);
+    const res = await fetch('https://redwood-default--oak-live-vote-web.us-east.modal.run/',options);
     const data = await res.json();
     if (id !== serial) return;
     if (!res.ok) throw Error(data.error || 'Request failed.');
