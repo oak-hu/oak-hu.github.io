@@ -13,7 +13,13 @@ def result(votes, version):
     reveal_names = bool(votes) and all(v["mode"] == reveal_mode for v in votes.values())
     if not reveal_names:
         yes = sum(v["vote"] == "Yes" for v in votes.values())
-        return {"yes": yes, "no": len(votes) - yes}
+        counts = {"yes": yes, "no": len(votes) - yes}
+        if version >= 4:
+            breakdown = {f"{vote}-{mode}": 0 for mode in ("Anon", "De-anon") for vote in ("Yes", "No")}
+            for ballot in votes.values():
+                breakdown[f"{ballot['vote']}-{ballot['mode']}"] += 1
+            counts["breakdown"] = breakdown
+        return counts
     return {"ballots": [
         {"name": v["name"], "vote": v["vote"]}
         for v in sorted(votes.values(), key=lambda v: v["name"].casefold())
@@ -56,8 +62,9 @@ def web():
             room = await state.get.aio("room", {"round":1,"deadline":0,"votes":{},"previous":None})
             now = int(time.time() * 1000)
             votes = room["votes"]
-            legacy_round = votes and room.get("version", 1) == 1
-            version = 1 if legacy_round else 3
+            version = room.get("version", 1) if votes else 4
+            if version == 2:
+                version = 3
             closed = room.get("closed", False) or bool(room["deadline"] and now >= room["deadline"])
             if action:
                 if action.get("round") != room["round"]:
@@ -67,7 +74,7 @@ def web():
                         return error("Voting is still open.", 409)
                     room["previous"] = {"round":room["round"],"result":result(votes, version)}
                     room["round"] += 1
-                    version = room["version"] = 3
+                    version = room["version"] = 4
                     room["closed"] = False
                     room["deadline"] = 0
                     votes.clear()
@@ -77,7 +84,8 @@ def web():
                         return error("Cast a ballot before ending the round.", 403)
                     closed = room["closed"] = True
                 else:
-                    if action.get("version", 1) != version or (version == 3 and action.get("privacyRule") != "unanimous-deanon"):
+                    rule = {3: "unanimous-deanon", 4: "anonymous-breakdown"}.get(version)
+                    if action.get("version", 1) != version or (rule and action.get("privacyRule") != rule):
                         return error("The voting rules have changed. Refresh this page before voting.", 409)
                     if closed:
                         return error("Voting has closed.", 409)
