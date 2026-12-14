@@ -8,8 +8,10 @@ state = modal.Dict.from_name("oak-live-vote-state", create_if_missing=True)
 image = modal.Image.debian_slim(python_version="3.12").pip_install("fastapi[standard]")
 
 
-def result(votes):
-    if any(v["mode"] == "De-anon" for v in votes.values()):
+def result(votes, version):
+    any_deanon = any(v["mode"] == "De-anon" for v in votes.values())
+    reveal_names = any_deanon if version == 2 else not any_deanon
+    if not reveal_names:
         yes = sum(v["vote"] == "Yes" for v in votes.values())
         return {"yes": yes, "no": len(votes) - yes}
     return {"ballots": [
@@ -48,25 +50,34 @@ def web():
                 action = await req.json()
             except ValueError:
                 return error("Invalid ballot.", 400)
-            if not isinstance(action, dict) or action.get("type") not in ("vote", "next"):
+            if not isinstance(action, dict) or action.get("type") not in ("vote", "end", "next"):
                 return error("Invalid action.", 400)
         async with lock:
             room = await state.get.aio("room", {"round":1,"deadline":0,"votes":{},"previous":None})
             now = int(time.time() * 1000)
             votes = room["votes"]
-            closed = bool(room["deadline"] and now >= room["deadline"])
+            version = room.get("version", 1 if votes else 2)
+            closed = room.get("closed", False) or bool(room["deadline"] and now >= room["deadline"])
             if action:
                 if action.get("round") != room["round"]:
                     return error("The round has changed.", 409)
                 if action["type"] == "next":
                     if not closed:
                         return error("Voting is still open.", 409)
-                    room["previous"] = {"round":room["round"],"result":result(votes)}
+                    room["previous"] = {"round":room["round"],"result":result(votes, version)}
                     room["round"] += 1
+                    version = room["version"] = 2
+                    room["closed"] = False
                     room["deadline"] = 0
                     votes.clear()
                     closed = False
+                elif action["type"] == "end":
+                    if token not in votes:
+                        return error("Cast a ballot before ending the round.", 403)
+                    closed = room["closed"] = True
                 else:
+                    if action.get("version", 1) != version:
+                        return error("The voting rules have changed. Refresh this page before voting.", 409)
                     if closed:
                         return error("Voting has closed.", 409)
                     name = action.get("name")
@@ -76,11 +87,10 @@ def web():
                     if any(v["name"].casefold() == name.casefold() and t != token for t,v in votes.items()):
                         return error("That name is in use. Please use a different name.", 409)
                     votes[token] = {"name":name,"vote":action["vote"],"mode":action["mode"]}
-                    if not room["deadline"]:
-                        room["deadline"] = now + 60000
+                    room["version"] = version
                 await state.put.aio("room", room)
-            return JSONResponse({"round":room["round"], "now":now, "deadline":room["deadline"], "closed":closed,
-                "submitted":len(votes),"previous":room["previous"],"mine":votes.get(token),"result":result(votes) if closed else None},
+            return JSONResponse({"round":room["round"], "version":version, "now":now, "deadline":room["deadline"], "closed":closed,
+                "submitted":len(votes),"previous":room["previous"],"mine":votes.get(token),"result":result(votes, version) if closed else None},
                 headers={"Cache-Control":"private, no-store"})
 
     return api
