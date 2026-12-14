@@ -9,8 +9,8 @@ image = modal.Image.debian_slim(python_version="3.12").pip_install("fastapi[stan
 
 
 def result(votes, version):
-    any_deanon = any(v["mode"] == "De-anon" for v in votes.values())
-    reveal_names = any_deanon if version == 2 else not any_deanon
+    reveal_mode = "Anon" if version == 1 else "De-anon"
+    reveal_names = bool(votes) and all(v["mode"] == reveal_mode for v in votes.values())
     if not reveal_names:
         yes = sum(v["vote"] == "Yes" for v in votes.values())
         return {"yes": yes, "no": len(votes) - yes}
@@ -56,7 +56,8 @@ def web():
             room = await state.get.aio("room", {"round":1,"deadline":0,"votes":{},"previous":None})
             now = int(time.time() * 1000)
             votes = room["votes"]
-            version = room.get("version", 1 if votes else 2)
+            legacy_round = votes and room.get("version", 1) == 1
+            version = 1 if legacy_round else 3
             closed = room.get("closed", False) or bool(room["deadline"] and now >= room["deadline"])
             if action:
                 if action.get("round") != room["round"]:
@@ -66,7 +67,7 @@ def web():
                         return error("Voting is still open.", 409)
                     room["previous"] = {"round":room["round"],"result":result(votes, version)}
                     room["round"] += 1
-                    version = room["version"] = 2
+                    version = room["version"] = 3
                     room["closed"] = False
                     room["deadline"] = 0
                     votes.clear()
@@ -76,7 +77,7 @@ def web():
                         return error("Cast a ballot before ending the round.", 403)
                     closed = room["closed"] = True
                 else:
-                    if action.get("version", 1) != version:
+                    if action.get("version", 1) != version or (version == 3 and action.get("privacyRule") != "unanimous-deanon"):
                         return error("The voting rules have changed. Refresh this page before voting.", 409)
                     if closed:
                         return error("Voting has closed.", 409)
